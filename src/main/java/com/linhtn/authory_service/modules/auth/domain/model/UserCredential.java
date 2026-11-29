@@ -20,8 +20,6 @@ public class UserCredential {
     private UUID userId;
     @Builder.Default private Integer failedLoginAttempts = 0;
     private LocalDateTime lockedUntil;
-    @Builder.Default private Boolean mfaEnabled = false;
-    private String mfaSecret;
     private Long version;
     private LocalDateTime createdAt;
     private UUID createdBy;

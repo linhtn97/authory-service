@@ -56,6 +56,10 @@ class UserAuthenticationServiceTest {
     @Mock private PasswordResetTokenRepository passwordResetTokenRepository;
     @Mock private ApiCredentialUseCase apiCredentialUseCase;
 
+    @Mock
+    private com.linhtn.authory_service.modules.auth.application.port.in.UserMfaUseCase
+            userMfaUseCase;
+
     private UserAuthenticationService service;
 
     @BeforeEach
@@ -71,7 +75,8 @@ class UserAuthenticationServiceTest {
                         jwtProvider,
                         userAuthoryUseCase,
                         passwordResetTokenRepository,
-                        apiCredentialUseCase);
+                        apiCredentialUseCase,
+                        userMfaUseCase);
     }
 
     @Test
@@ -146,14 +151,14 @@ class UserAuthenticationServiceTest {
                         .lastName("Doe")
                         .build();
 
-        UserCredentialResult credential =
-                UserCredentialResult.builder().userId(userId).mfaEnabled(false).build();
+        UserCredentialResult credential = UserCredentialResult.builder().userId(userId).build();
 
         PrincipalAuthorities authorities =
                 new PrincipalAuthorities(
                         Set.of("ROLE_USER"), Set.of(), Set.of(), Set.of("user:read"));
 
         when(userGetUseCase.getByUsername("johndoe")).thenReturn(user);
+        when(userMfaUseCase.isMfaEnabled(userId)).thenReturn(false);
         when(userCredentialUseCase.validateAndTrackLogin(userId, "secret123"))
                 .thenReturn(credential);
         when(userAuthoryUseCase.getAuthorities(userId)).thenReturn(authorities);
@@ -192,13 +197,13 @@ class UserAuthenticationServiceTest {
                         .lastName("Doe")
                         .build();
 
-        UserCredentialResult credential =
-                UserCredentialResult.builder().userId(userId).mfaEnabled(true).build();
+        UserCredentialResult credential = UserCredentialResult.builder().userId(userId).build();
 
         PrincipalAuthorities authorities =
                 new PrincipalAuthorities(Set.of("ROLE_USER"), Set.of(), Set.of(), Set.of());
 
         when(userGetUseCase.getByUsername("johndoe")).thenReturn(user);
+        when(userMfaUseCase.isMfaEnabled(userId)).thenReturn(true);
         when(userCredentialUseCase.validateAndTrackLogin(userId, "secret123"))
                 .thenReturn(credential);
         when(userAuthoryUseCase.getAuthorities(userId)).thenReturn(authorities);

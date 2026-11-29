@@ -159,40 +159,4 @@ class UserCredentialServiceTest {
         assertThat(credential.getLockedUntil()).isNull();
         verify(userCredentialRepository).update(credential);
     }
-
-    @Test
-    @DisplayName("Should enable MFA with secret")
-    void shouldEnableMfaSuccessfully() {
-        UUID userId = UUID.randomUUID();
-        UserCredential credential =
-                UserCredential.builder().userId(userId).mfaEnabled(false).build();
-
-        when(userCredentialRepository.findByUserId(userId)).thenReturn(Optional.of(credential));
-
-        service.updateMfa(userId, true, "SECRET123");
-
-        assertThat(credential.getMfaEnabled()).isTrue();
-        assertThat(credential.getMfaSecret()).isEqualTo("SECRET123");
-        verify(userCredentialRepository).update(credential);
-    }
-
-    @Test
-    @DisplayName("Should disable MFA")
-    void shouldDisableMfaSuccessfully() {
-        UUID userId = UUID.randomUUID();
-        UserCredential credential =
-                UserCredential.builder()
-                        .userId(userId)
-                        .mfaEnabled(true)
-                        .mfaSecret("SECRET")
-                        .build();
-
-        when(userCredentialRepository.findByUserId(userId)).thenReturn(Optional.of(credential));
-
-        service.updateMfa(userId, false, null);
-
-        assertThat(credential.getMfaEnabled()).isFalse();
-        assertThat(credential.getMfaSecret()).isNull();
-        verify(userCredentialRepository).update(credential);
-    }
 }

@@ -43,10 +43,4 @@ public class UserCredentialEntity extends BaseEntity {
 
     @Column(name = "locked_until")
     private LocalDateTime lockedUntil;
-
-    @Column(name = "mfa_enabled", nullable = false)
-    private Boolean mfaEnabled = false;
-
-    @Column(name = "mfa_secret")
-    private String mfaSecret;
 }

@@ -17,7 +17,6 @@ import org.springframework.transaction.annotation.Transactional;
 
 import com.linhtn.authory_service.config.security.model.TokenType;
 import com.linhtn.authory_service.config.security.provider.JwtProvider;
-import com.linhtn.authory_service.config.security.util.TotpUtil;
 import com.linhtn.authory_service.modules.auth.application.dto.command.UserLoginCommand;
 import com.linhtn.authory_service.modules.auth.application.dto.command.UserRegisterCommand;
 import com.linhtn.authory_service.modules.auth.application.dto.result.ApiCredentialResult;
@@ -30,6 +29,7 @@ import com.linhtn.authory_service.modules.auth.application.port.in.TokenBlacklis
 import com.linhtn.authory_service.modules.auth.application.port.in.TokenUseCase;
 import com.linhtn.authory_service.modules.auth.application.port.in.UserAuthenticationUseCase;
 import com.linhtn.authory_service.modules.auth.application.port.in.UserCredentialUseCase;
+import com.linhtn.authory_service.modules.auth.application.port.in.UserMfaUseCase;
 import com.linhtn.authory_service.modules.auth.domain.model.PasswordResetToken;
 import com.linhtn.authory_service.modules.auth.domain.repository.PasswordResetTokenRepository;
 import com.linhtn.authory_service.modules.auth.exception.error.UserCredentialError;
@@ -57,6 +57,7 @@ public class UserAuthenticationService implements UserAuthenticationUseCase {
     private final PasswordResetTokenRepository passwordResetTokenRepository;
     private final TokenBlacklistUseCase tokenBlacklistUseCase;
     private final ApiCredentialUseCase apiCredentialUseCase;
+    private final UserMfaUseCase userMfaUseCase;
 
     public UserAuthenticationService(
             MessageResolver i18nHelper,
@@ -68,7 +69,8 @@ public class UserAuthenticationService implements UserAuthenticationUseCase {
             JwtProvider jwtProvider,
             UserAuthorityUseCase userAuthoryUseCase,
             PasswordResetTokenRepository passwordResetTokenRepository,
-            ApiCredentialUseCase apiCredentialUseCase) {
+            ApiCredentialUseCase apiCredentialUseCase,
+            UserMfaUseCase userMfaUseCase) {
         this(
                 i18nHelper,
                 passwordEncoder,
@@ -82,7 +84,8 @@ public class UserAuthenticationService implements UserAuthenticationUseCase {
                 new TokenBlacklistService(
                         new com.linhtn.authory_service.modules.auth.infrastructure.persistence
                                 .RedisTokenBlacklistAdapter(null)),
-                apiCredentialUseCase);
+                apiCredentialUseCase,
+                userMfaUseCase);
     }
 
     @Autowired
@@ -97,7 +100,8 @@ public class UserAuthenticationService implements UserAuthenticationUseCase {
             UserAuthorityUseCase userAuthoryUseCase,
             PasswordResetTokenRepository passwordResetTokenRepository,
             TokenBlacklistUseCase tokenBlacklistUseCase,
-            ApiCredentialUseCase apiCredentialUseCase) {
+            ApiCredentialUseCase apiCredentialUseCase,
+            UserMfaUseCase userMfaUseCase) {
         this.i18nHelper = i18nHelper;
         this.passwordEncoder = passwordEncoder;
         this.userGetUseCase = userGetUseCase;
@@ -109,6 +113,7 @@ public class UserAuthenticationService implements UserAuthenticationUseCase {
         this.passwordResetTokenRepository = passwordResetTokenRepository;
         this.tokenBlacklistUseCase = tokenBlacklistUseCase;
         this.apiCredentialUseCase = apiCredentialUseCase;
+        this.userMfaUseCase = userMfaUseCase;
     }
 
     @Override
@@ -128,7 +133,6 @@ public class UserAuthenticationService implements UserAuthenticationUseCase {
                         .userId(newUser.getId())
                         .password(passwordEncoder.encode(command.getPassword()))
                         .failedLoginAttempts(0)
-                        .mfaEnabled(false)
                         .build();
 
         userCredentialUseCase.create(newUserCredential);
@@ -143,7 +147,7 @@ public class UserAuthenticationService implements UserAuthenticationUseCase {
                 userCredentialUseCase.validateAndTrackLogin(
                         existUser.getId(), command.getPassword());
 
-        if (Boolean.TRUE.equals(credential.getMfaEnabled())) {
+        if (userMfaUseCase.isMfaEnabled(existUser.getId())) {
             var authorities = userAuthoryUseCase.getAuthorities(existUser.getId());
             var user = buildAuthenticatedUser(existUser, authorities);
 
@@ -288,47 +292,19 @@ public class UserAuthenticationService implements UserAuthenticationUseCase {
     @Override
     @Transactional
     public MfaSetupResult setupMfa(UUID userId) {
-        UserGetResult user = userGetUseCase.execute(userId);
-
-        String secretKey = TotpUtil.generateSecretKey();
-        String qrCodeUri = TotpUtil.getOtpAuthUrl("AuthoryService", user.getUsername(), secretKey);
-
-        userCredentialUseCase.updateMfa(userId, false, secretKey);
-
-        return MfaSetupResult.builder().secretKey(secretKey).qrCodeUri(qrCodeUri).build();
+        return userMfaUseCase.setupMfa(userId);
     }
 
     @Override
     @Transactional
     public void enableMfa(UUID userId, String code) {
-        UserCredentialResult credential = userCredentialUseCase.getByUserId(userId);
-        if (credential.getMfaSecret() == null) {
-            throw new UserCredentialInvalidException(
-                    UserCredentialError.MFA_CODE_INVALID.name(),
-                    i18nHelper.getMessage(UserCredentialError.MFA_CODE_INVALID.getMessage()));
-        }
-
-        if (!TotpUtil.verifyCode(credential.getMfaSecret(), code)) {
-            throw new UserCredentialInvalidException(
-                    UserCredentialError.MFA_CODE_INVALID.name(),
-                    i18nHelper.getMessage(UserCredentialError.MFA_CODE_INVALID.getMessage()));
-        }
-
-        userCredentialUseCase.updateMfa(userId, true, credential.getMfaSecret());
+        userMfaUseCase.enableMfa(userId, code);
     }
 
     @Override
     @Transactional
     public void disableMfa(UUID userId, String password) {
-        UserCredentialResult credential = userCredentialUseCase.getByUserId(userId);
-        if (!passwordEncoder.matches(password, credential.getPassword())) {
-            throw new UserCredentialInvalidException(
-                    UserCredentialError.USER_CREDENTIAL_INVALID.name(),
-                    i18nHelper.getMessage(
-                            UserCredentialError.USER_CREDENTIAL_INVALID.getMessage()));
-        }
-
-        userCredentialUseCase.updateMfa(userId, false, null);
+        userMfaUseCase.disableMfa(userId, password);
     }
 
     @Override
@@ -336,15 +312,14 @@ public class UserAuthenticationService implements UserAuthenticationUseCase {
     public AuthLoginResult verifyMfa(
             String mfaToken, String code, String ipAddress, String userAgent) {
         UUID userId = jwtProvider.extractUserId(mfaToken);
-        UserCredentialResult credential = userCredentialUseCase.getByUserId(userId);
 
-        if (!Boolean.TRUE.equals(credential.getMfaEnabled()) || credential.getMfaSecret() == null) {
+        if (!userMfaUseCase.isMfaEnabled(userId)) {
             throw new UserCredentialInvalidException(
                     UserCredentialError.MFA_CODE_INVALID.name(),
                     i18nHelper.getMessage(UserCredentialError.MFA_CODE_INVALID.getMessage()));
         }
 
-        if (!TotpUtil.verifyCode(credential.getMfaSecret(), code)) {
+        if (!userMfaUseCase.verifyTotp(userId, code)) {
             throw new UserCredentialInvalidException(
                     UserCredentialError.MFA_CODE_INVALID.name(),
                     i18nHelper.getMessage(UserCredentialError.MFA_CODE_INVALID.getMessage()));

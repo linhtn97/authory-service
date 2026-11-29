@@ -22,8 +22,6 @@ public class UserCredentialEntityMapper {
                                 ? entity.getFailedLoginAttempts()
                                 : 0)
                 .lockedUntil(entity.getLockedUntil())
-                .mfaEnabled(entity.getMfaEnabled() != null ? entity.getMfaEnabled() : false)
-                .mfaSecret(entity.getMfaSecret())
                 .version(entity.getVersion())
                 .createdAt(entity.getCreatedAt())
                 .createdBy(entity.getCreatedBy())
@@ -43,8 +41,6 @@ public class UserCredentialEntityMapper {
         entity.setFailedLoginAttempts(
                 domain.getFailedLoginAttempts() != null ? domain.getFailedLoginAttempts() : 0);
         entity.setLockedUntil(domain.getLockedUntil());
-        entity.setMfaEnabled(domain.getMfaEnabled() != null ? domain.getMfaEnabled() : false);
-        entity.setMfaSecret(domain.getMfaSecret());
         entity.setVersion(domain.getVersion());
         entity.setCreatedAt(domain.getCreatedAt());
         entity.setCreatedBy(domain.getCreatedBy());

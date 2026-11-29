@@ -220,27 +220,6 @@ public class UserCredentialService implements UserCredentialUseCase {
 
     @Override
     @Transactional
-    public void updateMfa(UUID userId, boolean enabled, String secret) {
-        UserCredential exist =
-                userCredentialRepository
-                        .findByUserId(userId)
-                        .orElseThrow(
-                                () ->
-                                        new UserCredentialNotFoundException(
-                                                UserCredentialError.USER_CREDENTIAL_NOT_FOUND
-                                                        .name(),
-                                                i18nHelper.getMessage(
-                                                        UserCredentialError
-                                                                .USER_CREDENTIAL_NOT_FOUND
-                                                                .getMessage())));
-
-        exist.setMfaEnabled(enabled);
-        exist.setMfaSecret(secret);
-        userCredentialRepository.update(exist);
-    }
-
-    @Override
-    @Transactional
     public void resetPassword(UUID userId, String newEncodedPassword) {
         UserCredential exist =
                 userCredentialRepository

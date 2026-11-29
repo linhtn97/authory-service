@@ -51,6 +51,8 @@ platform-openapi-core = { module = "com.linhtn:openapi-core", version.ref = "pla
 platform-ratelimit-core = { module = "com.linhtn:ratelimit-core", version.ref = "platform" }
 platform-ratelimit-redis = { module = "com.linhtn:ratelimit-redis", version.ref = "platform" }
 platform-security-core = { module = "com.linhtn:security-core", version.ref = "platform" }
+platform-security-jwt = { module = "com.linhtn:security-jwt", version.ref = "platform" }
+platform-security-mfa = { module = "com.linhtn:security-mfa", version.ref = "platform" }
 platform-tracing-core = { module = "com.linhtn:tracing-core", version.ref = "platform" }
 
 # Observability, Tracing & Metrics
@@ -89,6 +91,8 @@ platform = [
     "platform-ratelimit-core",
     "platform-ratelimit-redis",
     "platform-security-core",
+    "platform-security-jwt",
+    "platform-security-mfa",
     "platform-tracing-core"
 ]
 flyway = [

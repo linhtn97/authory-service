@@ -38,9 +38,80 @@ import io.swagger.v3.oas.annotations.tags.Tag;
 public class MfaController {
 
     private final UserAuthenticationUseCase userAuthenticationUseCase;
+    private final com.linhtn.authory_service.modules.auth.application.port.in.UserMfaUseCase
+            userMfaUseCase;
+    private final com.linhtn.authory_service.modules.auth.application.port.in
+                    .UserMfaRecoveryCodeUseCase
+            recoveryCodeUseCase;
 
-    public MfaController(UserAuthenticationUseCase userAuthenticationUseCase) {
+    public MfaController(
+            UserAuthenticationUseCase userAuthenticationUseCase,
+            com.linhtn.authory_service.modules.auth.application.port.in.UserMfaUseCase
+                    userMfaUseCase,
+            com.linhtn.authory_service.modules.auth.application.port.in.UserMfaRecoveryCodeUseCase
+                    recoveryCodeUseCase) {
         this.userAuthenticationUseCase = userAuthenticationUseCase;
+        this.userMfaUseCase = userMfaUseCase;
+        this.recoveryCodeUseCase = recoveryCodeUseCase;
+    }
+
+    @Operation(
+            summary = "Perform Step-Up MFA authentication",
+            description =
+                    "Validates the TOTP or emergency recovery code for an authenticated caller and issues a signed step-up token for sensitive downstream actions.",
+            security = @SecurityRequirement(name = "BearerAuth"))
+    @ApiResponses({
+        @ApiResponse(responseCode = "200", description = "Step-up verified, token issued"),
+        @ApiResponse(responseCode = "400", description = "Invalid code or action"),
+        @ApiResponse(responseCode = "401", description = "Unauthorized")
+    })
+    @PostMapping("/step-up")
+    @RequireRole({"ADMIN", "SUPER_ADMIN", "USER"})
+    public ResponseEntity<
+                    com.linhtn.authory_service.modules.auth.representation.rest.dto.response
+                            .MfaStepUpResponse>
+            stepUp(
+                    @Valid @RequestBody
+                            com.linhtn.authory_service.modules.auth.representation.rest.dto.request
+                                            .MfaStepUpRequest
+                                    request) {
+        UUID currentUserId = CurrentPrincipalUtil.getId();
+
+        boolean valid = userMfaUseCase.verifyTotp(currentUserId, request.getCode());
+        if (!valid) {
+            return ResponseEntity.badRequest().build();
+        }
+
+        String stepUpToken = userMfaUseCase.issueStepUpToken(currentUserId, request.getAction());
+        return ResponseEntity.ok(
+                com.linhtn.authory_service.modules.auth.representation.rest.dto.response
+                        .MfaStepUpResponse.builder()
+                        .mfaToken(stepUpToken)
+                        .expiresIn(300)
+                        .action(request.getAction())
+                        .build());
+    }
+
+    @Operation(
+            summary = "Generate fresh emergency backup recovery codes",
+            description =
+                    "Invalidates old codes and generates 8 new single-use backup recovery codes.",
+            security = @SecurityRequirement(name = "BearerAuth"))
+    @PostMapping("/recovery/generate")
+    @RequireRole({"ADMIN", "SUPER_ADMIN", "USER"})
+    public ResponseEntity<java.util.List<String>> generateRecoveryCodes() {
+        UUID currentUserId = CurrentPrincipalUtil.getId();
+        return ResponseEntity.ok(recoveryCodeUseCase.generateRecoveryCodes(currentUserId));
+    }
+
+    @Operation(
+            summary = "Count remaining unused emergency backup recovery codes",
+            security = @SecurityRequirement(name = "BearerAuth"))
+    @GetMapping("/recovery/count")
+    @RequireRole({"ADMIN", "SUPER_ADMIN", "USER"})
+    public ResponseEntity<Long> countRecoveryCodes() {
+        UUID currentUserId = CurrentPrincipalUtil.getId();
+        return ResponseEntity.ok(recoveryCodeUseCase.countRemainingCodes(currentUserId));
     }
 
     @Operation(

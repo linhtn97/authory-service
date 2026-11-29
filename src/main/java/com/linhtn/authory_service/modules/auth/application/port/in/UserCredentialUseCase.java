@@ -25,7 +25,5 @@ public interface UserCredentialUseCase {
 
     void unlockAccount(UUID userId);
 
-    void updateMfa(UUID userId, boolean enabled, String secret);
-
     void resetPassword(UUID userId, String newEncodedPassword);
 }
