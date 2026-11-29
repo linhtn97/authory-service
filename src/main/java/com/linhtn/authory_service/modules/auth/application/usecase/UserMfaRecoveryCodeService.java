@@ -44,7 +44,7 @@ public class UserMfaRecoveryCodeService implements UserMfaRecoveryCodeUseCase {
             String code = generateRandomCode();
             rawCodes.add(code);
 
-            String hash = hashRecoveryCode(code);
+            String hash = hashRecoveryCode(normalizeCode(code));
             entities.add(
                     UserMfaRecoveryCode.builder()
                             .userId(userId)
@@ -65,7 +65,7 @@ public class UserMfaRecoveryCodeService implements UserMfaRecoveryCodeUseCase {
             return false;
         }
 
-        String normalizedCode = recoveryCode.trim().replace("-", "").toUpperCase();
+        String normalizedCode = normalizeCode(recoveryCode);
         String hash = hashRecoveryCode(normalizedCode);
 
         Optional<UserMfaRecoveryCode> match =
@@ -80,6 +80,10 @@ public class UserMfaRecoveryCodeService implements UserMfaRecoveryCodeUseCase {
         code.setUsedAt(LocalDateTime.now());
         recoveryCodeRepository.save(code);
         return true;
+    }
+
+    private String normalizeCode(String code) {
+        return code == null ? "" : code.trim().replace("-", "").toUpperCase();
     }
 
     @Override
