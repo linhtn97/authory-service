@@ -1,5 +1,6 @@
 package com.linhtn.authory_service.config.security.filter;
 
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -21,6 +22,8 @@ import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.security.core.context.SecurityContextHolder;
 
 import com.linhtn.authory_service.config.security.config.SecurityProperties;
+import com.linhtn.authory_service.config.security.provider.JwtProvider;
+import com.linhtn.authory_service.modules.auth.application.port.in.TokenBlacklistUseCase;
 import com.linhtn.authory_service.modules.auth.application.port.in.UserAuthenticationUseCase;
 import com.linhtn.security_core.model.AuthenticatedUser;
 import com.linhtn.web.i18n.MessageResolver;
@@ -32,6 +35,8 @@ class JwtAuthorizationFilterTest {
 
     @Mock private MessageResolver i18nHelper;
     @Mock private UserAuthenticationUseCase userAuthenticationUseCase;
+    @Mock private JwtProvider jwtProvider;
+    @Mock private TokenBlacklistUseCase tokenBlacklistUseCase;
     @Mock private ObjectMapper objectMapper;
     @Mock private SecurityProperties securityProperties;
     @Mock private FilterChain filterChain;
@@ -131,5 +136,82 @@ class JwtAuthorizationFilterTest {
         filter.doFilterInternal(request, response, filterChain);
 
         verify(filterChain).doFilter(request, response);
+    }
+
+    @Test
+    @DisplayName(
+            "Should extract user directly from token without querying database when jwtProvider is present")
+    void shouldExtractUserDirectlyFromTokenWithoutQueryingDatabase()
+            throws ServletException, IOException {
+        JwtAuthorizationFilter providerFilter =
+                new JwtAuthorizationFilter(
+                        i18nHelper,
+                        userAuthenticationUseCase,
+                        jwtProvider,
+                        tokenBlacklistUseCase,
+                        objectMapper,
+                        securityProperties);
+
+        MockHttpServletRequest request = new MockHttpServletRequest();
+        request.setRequestURI("/api/v1/users");
+        request.addHeader("Authorization", "Bearer valid-stateless-jwt");
+        MockHttpServletResponse response = new MockHttpServletResponse();
+
+        AuthenticatedUser user =
+                AuthenticatedUser.builder()
+                        .userId(UUID.randomUUID().toString())
+                        .username("stateless_user")
+                        .email("stateless@user.com")
+                        .roles(Set.of("ROLE_USER"))
+                        .groups(Set.of("GRP_1"))
+                        .permissions(Set.of("user:read"))
+                        .build();
+
+        when(jwtProvider.validateToken("valid-stateless-jwt")).thenReturn(true);
+        when(jwtProvider.extractJti("valid-stateless-jwt")).thenReturn("jti-123");
+        when(tokenBlacklistUseCase.isBlacklisted("jti-123")).thenReturn(false);
+        when(jwtProvider.extractUser("valid-stateless-jwt")).thenReturn(user);
+
+        providerFilter.doFilterInternal(request, response, filterChain);
+
+        verify(filterChain).doFilter(request, response);
+        verify(userAuthenticationUseCase, never()).getPrincipal("valid-stateless-jwt");
+    }
+
+    @Test
+    @DisplayName("Should fallback to database query when jwtProvider extractUser returns null")
+    void shouldFallbackToDatabaseWhenExtractUserReturnsNull() throws ServletException, IOException {
+        JwtAuthorizationFilter providerFilter =
+                new JwtAuthorizationFilter(
+                        i18nHelper,
+                        userAuthenticationUseCase,
+                        jwtProvider,
+                        tokenBlacklistUseCase,
+                        objectMapper,
+                        securityProperties);
+
+        MockHttpServletRequest request = new MockHttpServletRequest();
+        request.setRequestURI("/api/v1/users");
+        request.addHeader("Authorization", "Bearer minimal-token");
+        MockHttpServletResponse response = new MockHttpServletResponse();
+
+        AuthenticatedUser dbUser =
+                AuthenticatedUser.builder()
+                        .userId(UUID.randomUUID().toString())
+                        .username("db_user")
+                        .email("db@user.com")
+                        .roles(Set.of("ROLE_USER"))
+                        .build();
+
+        when(jwtProvider.validateToken("minimal-token")).thenReturn(true);
+        when(jwtProvider.extractJti("minimal-token")).thenReturn("jti-456");
+        when(tokenBlacklistUseCase.isBlacklisted("jti-456")).thenReturn(false);
+        when(jwtProvider.extractUser("minimal-token")).thenReturn(null);
+        when(userAuthenticationUseCase.getPrincipal("minimal-token")).thenReturn(dbUser);
+
+        providerFilter.doFilterInternal(request, response, filterChain);
+
+        verify(filterChain).doFilter(request, response);
+        verify(userAuthenticationUseCase).getPrincipal("minimal-token");
     }
 }

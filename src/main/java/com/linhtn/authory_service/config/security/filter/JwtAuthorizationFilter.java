@@ -168,7 +168,20 @@ public class JwtAuthorizationFilter extends OncePerRequestFilter {
                     }
                 }
 
-                var user = userAuthenticationUseCase.getPrincipal(currentToken);
+                AuthenticatedUser user = null;
+                if (jwtProvider != null) {
+                    user = jwtProvider.extractUser(currentToken);
+                }
+                if (user == null) {
+                    user = userAuthenticationUseCase.getPrincipal(currentToken);
+                }
+
+                if (user == null) {
+                    setErrorResponse(
+                            "Unable to resolve user from token", request.getRequestURI(), response);
+                    return;
+                }
+
                 if (shouldAuthenticate(user.getUsername())) {
                     MDC.put("traceId", UUID.randomUUID().toString());
                     MDC.put("userId", user.getUserId());

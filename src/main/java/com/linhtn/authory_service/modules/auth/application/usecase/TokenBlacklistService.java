@@ -2,12 +2,14 @@ package com.linhtn.authory_service.modules.auth.application.usecase;
 
 import java.time.Duration;
 
+import org.springframework.context.annotation.Primary;
 import org.springframework.stereotype.Service;
 
 import com.linhtn.authory_service.modules.auth.application.port.in.TokenBlacklistUseCase;
 import com.linhtn.authory_service.modules.auth.domain.repository.TokenBlacklistPort;
 
-@Service
+@Primary
+@Service("authoryTokenBlacklistService")
 public class TokenBlacklistService implements TokenBlacklistUseCase {
 
     private final TokenBlacklistPort tokenBlacklistPort;

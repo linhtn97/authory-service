@@ -189,6 +189,71 @@ public class JwtProvider {
         }
     }
 
+    @SuppressWarnings("unchecked")
+    public AuthenticatedUser extractUser(String token) {
+        try {
+            Claims claims = extractAllClaims(token);
+            String username = claims.get("preferred_username", String.class);
+            if (username == null || username.isBlank()) {
+                username = claims.get("username", String.class);
+            }
+            if (username == null || username.isBlank()) {
+                return null;
+            }
+
+            String userId = claims.getSubject();
+            if (userId == null || userId.isBlank()) {
+                userId = claims.get("uid", String.class);
+            }
+            if (userId == null || userId.isBlank()) {
+                userId = username;
+            }
+
+            String email = claims.get("email", String.class);
+            String firstName = claims.get("given_name", String.class);
+            String lastName = claims.get("family_name", String.class);
+
+            List<String> rolesList = claims.get("roles", List.class);
+            Set<String> roles =
+                    rolesList != null ? new HashSet<>(rolesList) : Collections.emptySet();
+
+            List<String> groupsList = claims.get("groups", List.class);
+            Set<String> groups =
+                    groupsList != null ? new HashSet<>(groupsList) : Collections.emptySet();
+
+            List<String> resourcesList = claims.get("resources", List.class);
+            Set<String> resources =
+                    resourcesList != null ? new HashSet<>(resourcesList) : Collections.emptySet();
+
+            List<String> permissionsList = claims.get("permissions", List.class);
+            Set<String> permissions =
+                    permissionsList != null
+                            ? new HashSet<>(permissionsList)
+                            : Collections.emptySet();
+
+            var builder =
+                    AuthenticatedUser.builder()
+                            .userId(userId)
+                            .username(username)
+                            .email(email)
+                            .roles(roles)
+                            .groups(groups)
+                            .resources(resources)
+                            .permissions(permissions);
+
+            if (firstName != null && !firstName.isBlank()) {
+                builder.attribute("firstName", firstName);
+            }
+            if (lastName != null && !lastName.isBlank()) {
+                builder.attribute("lastName", lastName);
+            }
+
+            return builder.build();
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
     public boolean validateToken(String token) {
         try {
             return !isTokenExpired(token);
