@@ -151,7 +151,7 @@ public class MfaController {
     @PostMapping("/setup")
     public ResponseEntity<MfaSetupResponse> setupMfa() {
         UUID currentUserId = CurrentPrincipalUtil.getId();
-        var result = userAuthenticationUseCase.setupMfa(currentUserId);
+        var result = userMfaUseCase.setupMfa(currentUserId);
         return ResponseEntity.ok(AuthRestMapper.toMfaSetupResponse(result));
     }
 
@@ -173,8 +173,7 @@ public class MfaController {
     public ResponseEntity<MfaEnableResponse> enableMfa(
             @Valid @RequestBody MfaEnableRequest request) {
         UUID currentUserId = CurrentPrincipalUtil.getId();
-        List<String> recoveryCodes =
-                userAuthenticationUseCase.enableMfa(currentUserId, request.getCode());
+        List<String> recoveryCodes = userMfaUseCase.enableMfa(currentUserId, request.getCode());
         return ResponseEntity.ok(MfaEnableResponse.builder().recoveryCodes(recoveryCodes).build());
     }
 
@@ -193,8 +192,7 @@ public class MfaController {
     @PostMapping("/disable")
     public ResponseEntity<Void> disableMfa(@Valid @RequestBody MfaDisableRequest request) {
         UUID currentUserId = CurrentPrincipalUtil.getId();
-        userAuthenticationUseCase.disableMfa(
-                currentUserId, request.getPassword(), request.getCode());
+        userMfaUseCase.disableMfa(currentUserId, request.getPassword(), request.getCode());
         return ResponseEntity.noContent().build();
     }
 

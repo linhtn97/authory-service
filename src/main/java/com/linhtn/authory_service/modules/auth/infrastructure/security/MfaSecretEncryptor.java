@@ -12,6 +12,7 @@ import javax.crypto.SecretKey;
 import javax.crypto.spec.GCMParameterSpec;
 import javax.crypto.spec.SecretKeySpec;
 
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 import com.linhtn.authory_service.config.security.config.SecurityProperties;
@@ -33,6 +34,7 @@ public class MfaSecretEncryptor {
 
     private final SecretKey secretKey;
 
+    @Autowired
     public MfaSecretEncryptor(SecurityProperties securityProperties) {
         this(resolveRawKey(securityProperties));
     }

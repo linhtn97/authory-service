@@ -7,7 +7,6 @@ import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.util.Date;
 import java.util.HexFormat;
-import java.util.List;
 import java.util.UUID;
 
 import org.springframework.beans.factory.annotation.Autowired;
@@ -22,7 +21,6 @@ import com.linhtn.authory_service.modules.auth.application.dto.command.UserLogin
 import com.linhtn.authory_service.modules.auth.application.dto.command.UserRegisterCommand;
 import com.linhtn.authory_service.modules.auth.application.dto.result.ApiCredentialResult;
 import com.linhtn.authory_service.modules.auth.application.dto.result.AuthLoginResult;
-import com.linhtn.authory_service.modules.auth.application.dto.result.MfaSetupResult;
 import com.linhtn.authory_service.modules.auth.application.dto.result.TokenResult;
 import com.linhtn.authory_service.modules.auth.application.dto.result.UserCredentialResult;
 import com.linhtn.authory_service.modules.auth.application.port.in.ApiCredentialUseCase;
@@ -304,24 +302,6 @@ public class UserAuthenticationService implements UserAuthenticationUseCase {
                         .revoked(false)
                         .expiredAt(LocalDateTime.now().plusYears(1))
                         .build());
-    }
-
-    @Override
-    @Transactional
-    public MfaSetupResult setupMfa(UUID userId) {
-        return userMfaUseCase.setupMfa(userId);
-    }
-
-    @Override
-    @Transactional
-    public List<String> enableMfa(UUID userId, String code) {
-        return userMfaUseCase.enableMfa(userId, code);
-    }
-
-    @Override
-    @Transactional
-    public void disableMfa(UUID userId, String password, String code) {
-        userMfaUseCase.disableMfa(userId, password, code);
     }
 
     @Override
