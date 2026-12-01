@@ -16,4 +16,7 @@ import lombok.Setter;
 public class MfaDisableRequest {
     @NotBlank(message = "error.validation.not_blank")
     private String password;
+
+    @NotBlank(message = "error.validation.not_blank")
+    private String code;
 }

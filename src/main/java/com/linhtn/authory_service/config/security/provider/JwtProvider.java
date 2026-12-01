@@ -68,7 +68,7 @@ public class JwtProvider {
         return Keys.hmacShaKeyFor(keyBytes);
     }
 
-    private String buildToken(AuthenticatedUser user, long expiration) {
+    private String buildToken(AuthenticatedUser user, long expiration, TokenType tokenType) {
         Instant now = Instant.now();
         var builder =
                 Jwts.builder()
@@ -76,28 +76,31 @@ public class JwtProvider {
                         .issuedAt(Date.from(now))
                         .expiration(Date.from(now.plusMillis(expiration)))
                         .claim("jti", UUID.randomUUID().toString())
-                        .claim("preferred_username", user.getUsername())
-                        .claim("email", user.getEmail());
+                        .claim("token_type", tokenType.name());
 
-        user.getAttribute("firstName", String.class)
-                .filter(name -> !name.isBlank())
-                .ifPresent(name -> builder.claim("given_name", name));
+        if (tokenType != TokenType.MFA_PENDING && tokenType != TokenType.PASSWORD_RESET) {
+            builder.claim("preferred_username", user.getUsername()).claim("email", user.getEmail());
 
-        user.getAttribute("lastName", String.class)
-                .filter(name -> !name.isBlank())
-                .ifPresent(name -> builder.claim("family_name", name));
+            user.getAttribute("firstName", String.class)
+                    .filter(name -> !name.isBlank())
+                    .ifPresent(name -> builder.claim("given_name", name));
 
-        if (user.getRoles() != null && !user.getRoles().isEmpty()) {
-            builder.claim("roles", user.getRoles());
-        }
-        if (user.getGroups() != null && !user.getGroups().isEmpty()) {
-            builder.claim("groups", user.getGroups());
-        }
-        if (user.getResources() != null && !user.getResources().isEmpty()) {
-            builder.claim("resources", user.getResources());
-        }
-        if (user.getPermissions() != null && !user.getPermissions().isEmpty()) {
-            builder.claim("permissions", user.getPermissions());
+            user.getAttribute("lastName", String.class)
+                    .filter(name -> !name.isBlank())
+                    .ifPresent(name -> builder.claim("family_name", name));
+
+            if (user.getRoles() != null && !user.getRoles().isEmpty()) {
+                builder.claim("roles", user.getRoles());
+            }
+            if (user.getGroups() != null && !user.getGroups().isEmpty()) {
+                builder.claim("groups", user.getGroups());
+            }
+            if (user.getResources() != null && !user.getResources().isEmpty()) {
+                builder.claim("resources", user.getResources());
+            }
+            if (user.getPermissions() != null && !user.getPermissions().isEmpty()) {
+                builder.claim("permissions", user.getPermissions());
+            }
         }
 
         if (rsaKeyManager != null && rsaKeyManager.isRsaEnabled()) {
@@ -143,7 +146,19 @@ public class JwtProvider {
         } else {
             expiration = refreshExpiration;
         }
-        return buildToken(user, expiration);
+        return buildToken(user, expiration, tokenType);
+    }
+
+    public TokenType extractTokenType(String token) {
+        try {
+            String rawType = extractClaims(token, claims -> claims.get("token_type", String.class));
+            if (rawType == null || rawType.isBlank()) {
+                return null;
+            }
+            return TokenType.valueOf(rawType);
+        } catch (Exception e) {
+            return null;
+        }
     }
 
     public UUID extractUserId(String token) {

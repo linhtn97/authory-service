@@ -7,6 +7,7 @@ import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.util.Date;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.UUID;
 
 import org.springframework.beans.factory.annotation.Autowired;
@@ -34,6 +35,7 @@ import com.linhtn.authory_service.modules.auth.domain.model.PasswordResetToken;
 import com.linhtn.authory_service.modules.auth.domain.repository.PasswordResetTokenRepository;
 import com.linhtn.authory_service.modules.auth.exception.error.UserCredentialError;
 import com.linhtn.authory_service.modules.auth.exception.unchecked.UserCredentialInvalidException;
+import com.linhtn.authory_service.modules.auth.infrastructure.security.MfaVerificationAttemptLimiter;
 import com.linhtn.authory_service.modules.rbac.application.port.in.UserAuthorityUseCase;
 import com.linhtn.authory_service.modules.user.application.dto.command.UserCreateCommand;
 import com.linhtn.authory_service.modules.user.application.dto.result.UserCreateResult;
@@ -45,6 +47,8 @@ import com.linhtn.web.i18n.MessageResolver;
 
 @Service
 public class UserAuthenticationService implements UserAuthenticationUseCase {
+
+    private static final int MAX_MFA_VERIFY_ATTEMPTS = 5;
 
     private final MessageResolver i18nHelper;
     private final PasswordEncoder passwordEncoder;
@@ -58,6 +62,7 @@ public class UserAuthenticationService implements UserAuthenticationUseCase {
     private final TokenBlacklistUseCase tokenBlacklistUseCase;
     private final ApiCredentialUseCase apiCredentialUseCase;
     private final UserMfaUseCase userMfaUseCase;
+    private final MfaVerificationAttemptLimiter mfaAttemptLimiter;
 
     public UserAuthenticationService(
             MessageResolver i18nHelper,
@@ -85,7 +90,8 @@ public class UserAuthenticationService implements UserAuthenticationUseCase {
                         new com.linhtn.authory_service.modules.auth.infrastructure.persistence
                                 .RedisTokenBlacklistAdapter(null)),
                 apiCredentialUseCase,
-                userMfaUseCase);
+                userMfaUseCase,
+                new MfaVerificationAttemptLimiter(null));
     }
 
     @Autowired
@@ -101,7 +107,8 @@ public class UserAuthenticationService implements UserAuthenticationUseCase {
             PasswordResetTokenRepository passwordResetTokenRepository,
             TokenBlacklistUseCase tokenBlacklistUseCase,
             ApiCredentialUseCase apiCredentialUseCase,
-            UserMfaUseCase userMfaUseCase) {
+            UserMfaUseCase userMfaUseCase,
+            @Autowired(required = false) MfaVerificationAttemptLimiter mfaAttemptLimiter) {
         this.i18nHelper = i18nHelper;
         this.passwordEncoder = passwordEncoder;
         this.userGetUseCase = userGetUseCase;
@@ -114,6 +121,10 @@ public class UserAuthenticationService implements UserAuthenticationUseCase {
         this.tokenBlacklistUseCase = tokenBlacklistUseCase;
         this.apiCredentialUseCase = apiCredentialUseCase;
         this.userMfaUseCase = userMfaUseCase;
+        this.mfaAttemptLimiter =
+                mfaAttemptLimiter != null
+                        ? mfaAttemptLimiter
+                        : new MfaVerificationAttemptLimiter(null);
     }
 
     @Override
@@ -148,10 +159,10 @@ public class UserAuthenticationService implements UserAuthenticationUseCase {
                         existUser.getId(), command.getPassword());
 
         if (userMfaUseCase.isMfaEnabled(existUser.getId())) {
-            var authorities = userAuthoryUseCase.getAuthorities(existUser.getId());
-            var user = buildAuthenticatedUser(existUser, authorities);
+            var mfaSubject =
+                    AuthenticatedUser.builder().userId(existUser.getId().toString()).build();
 
-            var mfaToken = jwtProvider.generateToken(user, TokenType.MFA_PENDING);
+            var mfaToken = jwtProvider.generateToken(mfaSubject, TokenType.MFA_PENDING);
             return AuthLoginResult.builder().mfaRequired(true).mfaToken(mfaToken).build();
         }
 
@@ -207,6 +218,12 @@ public class UserAuthenticationService implements UserAuthenticationUseCase {
     public AuthenticatedUser getPrincipal(String token) {
         if (!jwtProvider.validateToken(token)) {
             throw new IllegalArgumentException("Invalid or expired token");
+        }
+        TokenType tokenType = jwtProvider.extractTokenType(token);
+        if (tokenType == TokenType.MFA_PENDING
+                || tokenType == TokenType.PASSWORD_RESET
+                || tokenType == TokenType.REFRESH) {
+            throw new IllegalArgumentException("Token type is not valid for principal resolution");
         }
         String jti = jwtProvider.extractJti(token);
         if (jti != null && tokenBlacklistUseCase.isBlacklisted(jti)) {
@@ -297,33 +314,73 @@ public class UserAuthenticationService implements UserAuthenticationUseCase {
 
     @Override
     @Transactional
-    public void enableMfa(UUID userId, String code) {
-        userMfaUseCase.enableMfa(userId, code);
+    public List<String> enableMfa(UUID userId, String code) {
+        return userMfaUseCase.enableMfa(userId, code);
     }
 
     @Override
     @Transactional
-    public void disableMfa(UUID userId, String password) {
-        userMfaUseCase.disableMfa(userId, password);
+    public void disableMfa(UUID userId, String password, String code) {
+        userMfaUseCase.disableMfa(userId, password, code);
     }
 
     @Override
     @Transactional
     public AuthLoginResult verifyMfa(
             String mfaToken, String code, String ipAddress, String userAgent) {
+        if (!jwtProvider.validateToken(mfaToken)) {
+            throw new UserCredentialInvalidException(
+                    UserCredentialError.MFA_TOKEN_INVALID.name(),
+                    i18nHelper.getMessage(UserCredentialError.MFA_TOKEN_INVALID.getMessage()));
+        }
+
+        TokenType tokenType = jwtProvider.extractTokenType(mfaToken);
+        if (tokenType != TokenType.MFA_PENDING) {
+            throw new UserCredentialInvalidException(
+                    UserCredentialError.MFA_TOKEN_INVALID.name(),
+                    i18nHelper.getMessage(UserCredentialError.MFA_TOKEN_INVALID.getMessage()));
+        }
+
+        String jti = jwtProvider.extractJti(mfaToken);
+        if (jti == null || jti.isBlank() || tokenBlacklistUseCase.isBlacklisted(jti)) {
+            throw new UserCredentialInvalidException(
+                    UserCredentialError.MFA_TOKEN_INVALID.name(),
+                    i18nHelper.getMessage(UserCredentialError.MFA_TOKEN_INVALID.getMessage()));
+        }
+
         UUID userId = jwtProvider.extractUserId(mfaToken);
+        if (userId == null) {
+            throw new UserCredentialInvalidException(
+                    UserCredentialError.MFA_TOKEN_INVALID.name(),
+                    i18nHelper.getMessage(UserCredentialError.MFA_TOKEN_INVALID.getMessage()));
+        }
+
+        Duration remainingTtl = computeRemainingTtl(mfaToken);
 
         if (!userMfaUseCase.isMfaEnabled(userId)) {
             throw new UserCredentialInvalidException(
-                    UserCredentialError.MFA_CODE_INVALID.name(),
-                    i18nHelper.getMessage(UserCredentialError.MFA_CODE_INVALID.getMessage()));
+                    UserCredentialError.MFA_NOT_ENABLED.name(),
+                    i18nHelper.getMessage(UserCredentialError.MFA_NOT_ENABLED.getMessage()));
         }
 
         if (!userMfaUseCase.verifyTotp(userId, code)) {
+            int attempts = mfaAttemptLimiter.recordFailure(jti, remainingTtl);
+            if (attempts >= MAX_MFA_VERIFY_ATTEMPTS) {
+                tokenBlacklistUseCase.blacklistToken(jti, remainingTtl);
+                mfaAttemptLimiter.reset(jti);
+                throw new UserCredentialInvalidException(
+                        UserCredentialError.MFA_TOO_MANY_ATTEMPTS.name(),
+                        i18nHelper.getMessage(
+                                UserCredentialError.MFA_TOO_MANY_ATTEMPTS.getMessage()));
+            }
             throw new UserCredentialInvalidException(
                     UserCredentialError.MFA_CODE_INVALID.name(),
                     i18nHelper.getMessage(UserCredentialError.MFA_CODE_INVALID.getMessage()));
         }
+
+        // Single-use MFA challenge token: immediately invalidate upon successful verification
+        tokenBlacklistUseCase.blacklistToken(jti, remainingTtl);
+        mfaAttemptLimiter.reset(jti);
 
         tokenUseCase.revokeAllByUserId(userId);
 
@@ -333,6 +390,17 @@ public class UserAuthenticationService implements UserAuthenticationUseCase {
         var user = buildAuthenticatedUser(existUser, authorities);
 
         return getAuth(user, ipAddress, userAgent);
+    }
+
+    private Duration computeRemainingTtl(String token) {
+        Date expiration = jwtProvider.extractExpiration(token);
+        if (expiration != null) {
+            long remainingMillis = expiration.getTime() - System.currentTimeMillis();
+            if (remainingMillis > 0) {
+                return Duration.ofMillis(remainingMillis);
+            }
+        }
+        return Duration.ofMinutes(5);
     }
 
     @Override

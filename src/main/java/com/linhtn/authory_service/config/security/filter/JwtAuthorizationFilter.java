@@ -28,6 +28,7 @@ import org.springframework.web.filter.OncePerRequestFilter;
 
 import com.linhtn.authory_service.config.security.config.SecurityProperties;
 import com.linhtn.authory_service.config.security.exception.error.AuthError;
+import com.linhtn.authory_service.config.security.model.TokenType;
 import com.linhtn.authory_service.config.security.provider.JwtProvider;
 import com.linhtn.authory_service.modules.auth.application.port.in.TokenBlacklistUseCase;
 import com.linhtn.authory_service.modules.auth.application.port.in.UserAuthenticationUseCase;
@@ -157,6 +158,26 @@ public class JwtAuthorizationFilter extends OncePerRequestFilter {
                 if (jwtProvider != null && !jwtProvider.validateToken(currentToken)) {
                     setErrorResponse("Invalid or expired token", request.getRequestURI(), response);
                     return;
+                }
+
+                if (jwtProvider != null) {
+                    TokenType tokenType = jwtProvider.extractTokenType(currentToken);
+                    if (tokenType == TokenType.MFA_PENDING
+                            || tokenType == TokenType.PASSWORD_RESET) {
+                        setErrorResponse(
+                                "Token type is not permitted for bearer authorization",
+                                request.getRequestURI(),
+                                response);
+                        return;
+                    }
+                    if (tokenType == TokenType.REFRESH
+                            && !"/api/v1/auth/refresh-token".equals(request.getRequestURI())) {
+                        setErrorResponse(
+                                "Refresh token cannot be used as an access token",
+                                request.getRequestURI(),
+                                response);
+                        return;
+                    }
                 }
 
                 if (jwtProvider != null && tokenBlacklistUseCase != null) {

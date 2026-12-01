@@ -199,14 +199,10 @@ class UserAuthenticationServiceTest {
 
         UserCredentialResult credential = UserCredentialResult.builder().userId(userId).build();
 
-        PrincipalAuthorities authorities =
-                new PrincipalAuthorities(Set.of("ROLE_USER"), Set.of(), Set.of(), Set.of());
-
         when(userGetUseCase.getByUsername("johndoe")).thenReturn(user);
         when(userMfaUseCase.isMfaEnabled(userId)).thenReturn(true);
         when(userCredentialUseCase.validateAndTrackLogin(userId, "secret123"))
                 .thenReturn(credential);
-        when(userAuthoryUseCase.getAuthorities(userId)).thenReturn(authorities);
         when(jwtProvider.generateToken(any(), eq(TokenType.MFA_PENDING)))
                 .thenReturn("mockMfaPendingToken");
 
@@ -288,5 +284,83 @@ class UserAuthenticationServiceTest {
 
         verify(tokenUseCase).revokeAllByUserId(userId);
         verify(tokenUseCase, times(2)).create(any(TokenResult.class));
+    }
+
+    @Test
+    @DisplayName("Should reject verifyMfa when token type is not MFA_PENDING")
+    void shouldRejectVerifyMfaWithWrongTokenType() {
+        when(jwtProvider.validateToken("access-jwt")).thenReturn(true);
+        when(jwtProvider.extractTokenType("access-jwt")).thenReturn(TokenType.ACCESS);
+
+        assertThatThrownBy(() -> service.verifyMfa("access-jwt", "123456", "127.0.0.1", "UA"))
+                .isInstanceOf(
+                        com.linhtn.authory_service.modules.auth.exception.unchecked
+                                .UserCredentialInvalidException.class);
+    }
+
+    @Test
+    @DisplayName("Should consume MFA_PENDING token as single-use on successful verifyMfa")
+    void shouldConsumeMfaPendingTokenOnceOnVerifyMfa() {
+        UUID userId = UUID.randomUUID();
+        UserGetResult user =
+                UserGetResult.builder()
+                        .id(userId)
+                        .username("johndoe")
+                        .email("john@example.com")
+                        .build();
+        PrincipalAuthorities authorities =
+                new PrincipalAuthorities(Set.of("ROLE_USER"), Set.of(), Set.of(), Set.of());
+        Date exp = new Date(System.currentTimeMillis() + 300_000);
+
+        when(jwtProvider.validateToken("mfa-jwt")).thenReturn(true);
+        when(jwtProvider.extractTokenType("mfa-jwt")).thenReturn(TokenType.MFA_PENDING);
+        when(jwtProvider.extractJti("mfa-jwt")).thenReturn("jti-mfa-1");
+        when(jwtProvider.extractUserId("mfa-jwt")).thenReturn(userId);
+        when(jwtProvider.extractExpiration(any())).thenReturn(exp);
+        when(userMfaUseCase.isMfaEnabled(userId)).thenReturn(true);
+        when(userMfaUseCase.verifyTotp(userId, "123456")).thenReturn(true);
+        when(userGetUseCase.execute(userId)).thenReturn(user);
+        when(userAuthoryUseCase.getAuthorities(userId)).thenReturn(authorities);
+        when(jwtProvider.generateToken(any(), eq(TokenType.ACCESS))).thenReturn("newAccess");
+        when(jwtProvider.generateToken(any(), eq(TokenType.REFRESH))).thenReturn("newRefresh");
+        when(jwtProvider.extractJti("newAccess")).thenReturn("jti-acc");
+        when(jwtProvider.extractJti("newRefresh")).thenReturn("jti-ref");
+
+        AuthLoginResult result = service.verifyMfa("mfa-jwt", "123456", "127.0.0.1", "UA");
+        assertThat(result.getAccessToken()).isEqualTo("newAccess");
+
+        // Reusing the exact same mfaToken must now be rejected because its jti is blacklisted
+        assertThatThrownBy(() -> service.verifyMfa("mfa-jwt", "123456", "127.0.0.1", "UA"))
+                .isInstanceOf(
+                        com.linhtn.authory_service.modules.auth.exception.unchecked
+                                .UserCredentialInvalidException.class);
+    }
+
+    @Test
+    @DisplayName("Should invalidate MFA_PENDING token after 5 failed verification attempts")
+    void shouldInvalidateMfaTokenAfterMaxFailedAttempts() {
+        UUID userId = UUID.randomUUID();
+        Date exp = new Date(System.currentTimeMillis() + 300_000);
+
+        when(jwtProvider.validateToken("mfa-brute")).thenReturn(true);
+        when(jwtProvider.extractTokenType("mfa-brute")).thenReturn(TokenType.MFA_PENDING);
+        when(jwtProvider.extractJti("mfa-brute")).thenReturn("jti-brute");
+        when(jwtProvider.extractUserId("mfa-brute")).thenReturn(userId);
+        when(jwtProvider.extractExpiration("mfa-brute")).thenReturn(exp);
+        when(userMfaUseCase.isMfaEnabled(userId)).thenReturn(true);
+        when(userMfaUseCase.verifyTotp(userId, "000000")).thenReturn(false);
+
+        for (int i = 0; i < 5; i++) {
+            assertThatThrownBy(() -> service.verifyMfa("mfa-brute", "000000", "127.0.0.1", "UA"))
+                    .isInstanceOf(
+                            com.linhtn.authory_service.modules.auth.exception.unchecked
+                                    .UserCredentialInvalidException.class);
+        }
+
+        // 6th attempt even with a valid code must fail because the token was blacklisted
+        assertThatThrownBy(() -> service.verifyMfa("mfa-brute", "123456", "127.0.0.1", "UA"))
+                .isInstanceOf(
+                        com.linhtn.authory_service.modules.auth.exception.unchecked
+                                .UserCredentialInvalidException.class);
     }
 }

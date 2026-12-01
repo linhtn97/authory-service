@@ -68,4 +68,27 @@ class JwtProviderTest {
         AuthenticatedUser user = jwtProvider.extractUser("invalid.jwt.token");
         assertThat(user).isNull();
     }
+
+    @Test
+    @DisplayName("Should tag token_type claim and omit authorities on MFA_PENDING tokens")
+    void shouldTagTokenTypeAndStripAuthoritiesForMfaPending() {
+        String userId = UUID.randomUUID().toString();
+        AuthenticatedUser user =
+                AuthenticatedUser.builder()
+                        .userId(userId)
+                        .username("alice")
+                        .email("alice@example.com")
+                        .roles(Set.of("ADMIN"))
+                        .permissions(Set.of("USER:WRITE"))
+                        .build();
+
+        String accessToken = jwtProvider.generateToken(user, TokenType.ACCESS);
+        String mfaPendingToken = jwtProvider.generateToken(user, TokenType.MFA_PENDING);
+
+        assertThat(jwtProvider.extractTokenType(accessToken)).isEqualTo(TokenType.ACCESS);
+        assertThat(jwtProvider.extractTokenType(mfaPendingToken)).isEqualTo(TokenType.MFA_PENDING);
+        assertThat(jwtProvider.extractUserId(mfaPendingToken)).isEqualTo(UUID.fromString(userId));
+        assertThat(jwtProvider.extractRoles(mfaPendingToken)).isEmpty();
+        assertThat(jwtProvider.extractUser(mfaPendingToken)).isNull();
+    }
 }

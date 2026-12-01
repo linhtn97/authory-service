@@ -1,6 +1,7 @@
 package com.linhtn.authory_service.modules.auth.representation.rest.dto.request;
 
 import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.Pattern;
 
 import io.swagger.v3.oas.annotations.media.Schema;
 import lombok.AllArgsConstructor;
@@ -18,6 +19,7 @@ import lombok.Setter;
 public class MfaStepUpRequest {
 
     @NotBlank(message = "Action identifier is required")
+    @Pattern(regexp = "^[A-Za-z0-9:_-]{1,100}$", message = "error.data.invalid")
     @Schema(
             description = "Business action identifier requiring step-up authentication",
             example = "PAYMENT_TRANSFER")

@@ -1,5 +1,7 @@
 package com.linhtn.authory_service.config.security.filter;
 
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -22,6 +24,7 @@ import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.security.core.context.SecurityContextHolder;
 
 import com.linhtn.authory_service.config.security.config.SecurityProperties;
+import com.linhtn.authory_service.config.security.model.TokenType;
 import com.linhtn.authory_service.config.security.provider.JwtProvider;
 import com.linhtn.authory_service.modules.auth.application.port.in.TokenBlacklistUseCase;
 import com.linhtn.authory_service.modules.auth.application.port.in.UserAuthenticationUseCase;
@@ -213,5 +216,59 @@ class JwtAuthorizationFilterTest {
 
         verify(filterChain).doFilter(request, response);
         verify(userAuthenticationUseCase).getPrincipal("minimal-token");
+    }
+
+    @Test
+    @DisplayName("Should reject MFA_PENDING token as Bearer token with 401 Unauthorized")
+    void shouldRejectMfaPendingTokenAsBearerToken() throws ServletException, IOException {
+        JwtAuthorizationFilter providerFilter =
+                new JwtAuthorizationFilter(
+                        i18nHelper,
+                        userAuthenticationUseCase,
+                        jwtProvider,
+                        tokenBlacklistUseCase,
+                        objectMapper,
+                        securityProperties);
+
+        MockHttpServletRequest request = new MockHttpServletRequest();
+        request.setRequestURI("/api/v1/users");
+        request.addHeader("Authorization", "Bearer mfa-pending-jwt");
+        MockHttpServletResponse response = new MockHttpServletResponse();
+
+        when(jwtProvider.validateToken("mfa-pending-jwt")).thenReturn(true);
+        when(jwtProvider.extractTokenType("mfa-pending-jwt")).thenReturn(TokenType.MFA_PENDING);
+        when(objectMapper.writeValueAsString(any())).thenReturn("{\"errorCode\":\"UNAUTHORIZED\"}");
+
+        providerFilter.doFilterInternal(request, response, filterChain);
+
+        assertThat(response.getStatus()).isEqualTo(401);
+        verify(filterChain, never()).doFilter(request, response);
+    }
+
+    @Test
+    @DisplayName("Should reject REFRESH token on non-refresh endpoints with 401 Unauthorized")
+    void shouldRejectRefreshTokenOnProtectedEndpoints() throws ServletException, IOException {
+        JwtAuthorizationFilter providerFilter =
+                new JwtAuthorizationFilter(
+                        i18nHelper,
+                        userAuthenticationUseCase,
+                        jwtProvider,
+                        tokenBlacklistUseCase,
+                        objectMapper,
+                        securityProperties);
+
+        MockHttpServletRequest request = new MockHttpServletRequest();
+        request.setRequestURI("/api/v1/users");
+        request.addHeader("Authorization", "Bearer refresh-jwt");
+        MockHttpServletResponse response = new MockHttpServletResponse();
+
+        when(jwtProvider.validateToken("refresh-jwt")).thenReturn(true);
+        when(jwtProvider.extractTokenType("refresh-jwt")).thenReturn(TokenType.REFRESH);
+        when(objectMapper.writeValueAsString(any())).thenReturn("{\"errorCode\":\"UNAUTHORIZED\"}");
+
+        providerFilter.doFilterInternal(request, response, filterChain);
+
+        assertThat(response.getStatus()).isEqualTo(401);
+        verify(filterChain, never()).doFilter(request, response);
     }
 }

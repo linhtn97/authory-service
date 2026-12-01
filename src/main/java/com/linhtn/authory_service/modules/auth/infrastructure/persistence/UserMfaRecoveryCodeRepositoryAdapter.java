@@ -1,5 +1,6 @@
 package com.linhtn.authory_service.modules.auth.infrastructure.persistence;
 
+import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -49,6 +50,11 @@ public class UserMfaRecoveryCodeRepositoryAdapter implements UserMfaRecoveryCode
         return jpaRepository
                 .findByUserIdAndCodeHashAndUsedFalse(userId, codeHash)
                 .map(UserMfaRecoveryCodeEntityMapper::toDomain);
+    }
+
+    @Override
+    public int markAsUsedIfUnused(UUID userId, String codeHash, LocalDateTime usedAt) {
+        return jpaRepository.markAsUsedIfUnused(userId, codeHash, usedAt);
     }
 
     @Override

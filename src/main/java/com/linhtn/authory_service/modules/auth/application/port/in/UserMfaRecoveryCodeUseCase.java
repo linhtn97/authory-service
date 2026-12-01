@@ -10,4 +10,6 @@ public interface UserMfaRecoveryCodeUseCase {
     boolean verifyAndConsumeRecoveryCode(UUID userId, String recoveryCode);
 
     long countRemainingCodes(UUID userId);
+
+    void deleteByUserId(UUID userId);
 }

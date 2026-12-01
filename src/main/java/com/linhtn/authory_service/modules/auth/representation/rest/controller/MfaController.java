@@ -1,5 +1,6 @@
 package com.linhtn.authory_service.modules.auth.representation.rest.controller;
 
+import java.util.List;
 import java.util.UUID;
 
 import jakarta.servlet.http.HttpServletRequest;
@@ -14,14 +15,22 @@ import org.springframework.web.bind.annotation.RestController;
 
 import com.linhtn.authory_service.config.security.util.CurrentPrincipalUtil;
 import com.linhtn.authory_service.modules.auth.application.port.in.UserAuthenticationUseCase;
+import com.linhtn.authory_service.modules.auth.application.port.in.UserMfaRecoveryCodeUseCase;
+import com.linhtn.authory_service.modules.auth.application.port.in.UserMfaUseCase;
+import com.linhtn.authory_service.modules.auth.exception.error.UserCredentialError;
+import com.linhtn.authory_service.modules.auth.exception.unchecked.UserCredentialInvalidException;
 import com.linhtn.authory_service.modules.auth.representation.rest.dto.request.MfaDisableRequest;
 import com.linhtn.authory_service.modules.auth.representation.rest.dto.request.MfaEnableRequest;
+import com.linhtn.authory_service.modules.auth.representation.rest.dto.request.MfaStepUpRequest;
 import com.linhtn.authory_service.modules.auth.representation.rest.dto.request.MfaVerifyRequest;
 import com.linhtn.authory_service.modules.auth.representation.rest.dto.response.AuthLoginResponse;
+import com.linhtn.authory_service.modules.auth.representation.rest.dto.response.MfaEnableResponse;
 import com.linhtn.authory_service.modules.auth.representation.rest.dto.response.MfaSetupResponse;
+import com.linhtn.authory_service.modules.auth.representation.rest.dto.response.MfaStepUpResponse;
 import com.linhtn.authory_service.modules.auth.representation.rest.mapper.AuthRestMapper;
 import com.linhtn.security_core.annotation.PublicEndpoint;
-import com.linhtn.security_core.annotation.RequireRole;
+import com.linhtn.security_mfa.annotation.RequireMfa;
+import com.linhtn.web.i18n.MessageResolver;
 
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.responses.ApiResponse;
@@ -38,21 +47,19 @@ import io.swagger.v3.oas.annotations.tags.Tag;
 public class MfaController {
 
     private final UserAuthenticationUseCase userAuthenticationUseCase;
-    private final com.linhtn.authory_service.modules.auth.application.port.in.UserMfaUseCase
-            userMfaUseCase;
-    private final com.linhtn.authory_service.modules.auth.application.port.in
-                    .UserMfaRecoveryCodeUseCase
-            recoveryCodeUseCase;
+    private final UserMfaUseCase userMfaUseCase;
+    private final UserMfaRecoveryCodeUseCase recoveryCodeUseCase;
+    private final MessageResolver i18nHelper;
 
     public MfaController(
             UserAuthenticationUseCase userAuthenticationUseCase,
-            com.linhtn.authory_service.modules.auth.application.port.in.UserMfaUseCase
-                    userMfaUseCase,
-            com.linhtn.authory_service.modules.auth.application.port.in.UserMfaRecoveryCodeUseCase
-                    recoveryCodeUseCase) {
+            UserMfaUseCase userMfaUseCase,
+            UserMfaRecoveryCodeUseCase recoveryCodeUseCase,
+            MessageResolver i18nHelper) {
         this.userAuthenticationUseCase = userAuthenticationUseCase;
         this.userMfaUseCase = userMfaUseCase;
         this.recoveryCodeUseCase = recoveryCodeUseCase;
+        this.i18nHelper = i18nHelper;
     }
 
     @Operation(
@@ -62,44 +69,40 @@ public class MfaController {
             security = @SecurityRequirement(name = "BearerAuth"))
     @ApiResponses({
         @ApiResponse(responseCode = "200", description = "Step-up verified, token issued"),
-        @ApiResponse(responseCode = "400", description = "Invalid code or action"),
-        @ApiResponse(responseCode = "401", description = "Unauthorized")
+        @ApiResponse(responseCode = "400", description = "Invalid code, ticket, or action"),
+        @ApiResponse(responseCode = "401", description = "Unauthorized"),
+        @ApiResponse(responseCode = "429", description = "Rate limit exceeded (10 req/min)")
     })
     @PostMapping("/step-up")
-    @RequireRole({"ADMIN", "SUPER_ADMIN", "USER"})
-    public ResponseEntity<
-                    com.linhtn.authory_service.modules.auth.representation.rest.dto.response
-                            .MfaStepUpResponse>
-            stepUp(
-                    @Valid @RequestBody
-                            com.linhtn.authory_service.modules.auth.representation.rest.dto.request
-                                            .MfaStepUpRequest
-                                    request) {
+    public ResponseEntity<MfaStepUpResponse> stepUp(@Valid @RequestBody MfaStepUpRequest request) {
         UUID currentUserId = CurrentPrincipalUtil.getId();
 
         boolean valid = userMfaUseCase.verifyTotp(currentUserId, request.getCode());
         if (!valid) {
-            return ResponseEntity.badRequest().build();
+            throw new UserCredentialInvalidException(
+                    UserCredentialError.MFA_CODE_INVALID.name(),
+                    i18nHelper.getMessage(UserCredentialError.MFA_CODE_INVALID.getMessage()));
         }
 
-        String stepUpToken = userMfaUseCase.issueStepUpToken(currentUserId, request.getAction());
+        String stepUpToken =
+                userMfaUseCase.issueStepUpToken(
+                        currentUserId, request.getAction(), request.getTicketId());
         return ResponseEntity.ok(
-                com.linhtn.authory_service.modules.auth.representation.rest.dto.response
-                        .MfaStepUpResponse.builder()
+                MfaStepUpResponse.builder()
                         .mfaToken(stepUpToken)
-                        .expiresIn(300)
-                        .action(request.getAction())
+                        .expiresIn(userMfaUseCase.getStepUpTokenTtlSeconds())
+                        .action(request.getAction().trim())
                         .build());
     }
 
     @Operation(
             summary = "Generate fresh emergency backup recovery codes",
             description =
-                    "Invalidates old codes and generates 8 new single-use backup recovery codes.",
+                    "Requires step-up verification. Invalidates old codes and generates 8 new single-use backup recovery codes.",
             security = @SecurityRequirement(name = "BearerAuth"))
     @PostMapping("/recovery/generate")
-    @RequireRole({"ADMIN", "SUPER_ADMIN", "USER"})
-    public ResponseEntity<java.util.List<String>> generateRecoveryCodes() {
+    @RequireMfa(action = "MFA_RECOVERY_REGENERATE", singleUse = true)
+    public ResponseEntity<List<String>> generateRecoveryCodes() {
         UUID currentUserId = CurrentPrincipalUtil.getId();
         return ResponseEntity.ok(recoveryCodeUseCase.generateRecoveryCodes(currentUserId));
     }
@@ -108,7 +111,6 @@ public class MfaController {
             summary = "Count remaining unused emergency backup recovery codes",
             security = @SecurityRequirement(name = "BearerAuth"))
     @GetMapping("/recovery/count")
-    @RequireRole({"ADMIN", "SUPER_ADMIN", "USER"})
     public ResponseEntity<Long> countRecoveryCodes() {
         UUID currentUserId = CurrentPrincipalUtil.getId();
         return ResponseEntity.ok(recoveryCodeUseCase.countRemainingCodes(currentUserId));
@@ -117,11 +119,11 @@ public class MfaController {
     @Operation(
             summary = "Verify MFA TOTP code during login challenge",
             description =
-                    "Validates the 6-digit TOTP code against the temporary mfaToken issued during primary login.")
+                    "Validates the 6-digit TOTP or recovery code against the single-use temporary mfaToken issued during primary login.")
     @ApiResponses({
         @ApiResponse(responseCode = "200", description = "MFA verified, tokens issued"),
         @ApiResponse(responseCode = "400", description = "Invalid TOTP code or expired MFA token"),
-        @ApiResponse(responseCode = "429", description = "Rate limit exceeded (60 req/min)")
+        @ApiResponse(responseCode = "429", description = "Rate limit exceeded (10 req/min)")
     })
     @PostMapping("/verify")
     @PublicEndpoint
@@ -139,14 +141,14 @@ public class MfaController {
     @Operation(
             summary = "Setup MFA / 2FA secret and QR code URI",
             description =
-                    "Generates a Base32 TOTP secret and otpauth:// URI for Google Authenticator.",
+                    "Generates a Base32 TOTP secret and otpauth:// URI for authenticator apps. Rejected if MFA is already enabled.",
             security = @SecurityRequirement(name = "BearerAuth"))
     @ApiResponses({
         @ApiResponse(responseCode = "200", description = "MFA secret and QR code URI generated"),
+        @ApiResponse(responseCode = "400", description = "MFA is already enabled"),
         @ApiResponse(responseCode = "401", description = "Unauthorized")
     })
-    @GetMapping("/setup")
-    @RequireRole({"ADMIN", "SUPER_ADMIN", "USER"})
+    @PostMapping("/setup")
     public ResponseEntity<MfaSetupResponse> setupMfa() {
         UUID currentUserId = CurrentPrincipalUtil.getId();
         var result = userAuthenticationUseCase.setupMfa(currentUserId);
@@ -156,35 +158,43 @@ public class MfaController {
     @Operation(
             summary = "Enable MFA after confirming TOTP code",
             description =
-                    "Validates the first TOTP code from user authenticator app and activates MFA enforcement.",
+                    "Validates the first TOTP code from the authenticator app, activates MFA enforcement, and returns one-time backup recovery codes.",
             security = @SecurityRequirement(name = "BearerAuth"))
     @ApiResponses({
-        @ApiResponse(responseCode = "204", description = "MFA enabled successfully"),
-        @ApiResponse(responseCode = "400", description = "Invalid verification code"),
+        @ApiResponse(
+                responseCode = "200",
+                description = "MFA enabled successfully with one-time recovery codes"),
+        @ApiResponse(
+                responseCode = "400",
+                description = "Invalid verification code or MFA already enabled"),
         @ApiResponse(responseCode = "401", description = "Unauthorized")
     })
     @PostMapping("/enable")
-    @RequireRole({"ADMIN", "SUPER_ADMIN", "USER"})
-    public ResponseEntity<Void> enableMfa(@Valid @RequestBody MfaEnableRequest request) {
+    public ResponseEntity<MfaEnableResponse> enableMfa(
+            @Valid @RequestBody MfaEnableRequest request) {
         UUID currentUserId = CurrentPrincipalUtil.getId();
-        userAuthenticationUseCase.enableMfa(currentUserId, request.getCode());
-        return ResponseEntity.noContent().build();
+        List<String> recoveryCodes =
+                userAuthenticationUseCase.enableMfa(currentUserId, request.getCode());
+        return ResponseEntity.ok(MfaEnableResponse.builder().recoveryCodes(recoveryCodes).build());
     }
 
     @Operation(
-            summary = "Disable MFA with password confirmation",
-            description = "Disables MFA enforcement for caller upon validating account password.",
+            summary = "Disable MFA with password and MFA code confirmation",
+            description =
+                    "Disables MFA enforcement and purges backup recovery codes upon validating account password and a valid TOTP or recovery code.",
             security = @SecurityRequirement(name = "BearerAuth"))
     @ApiResponses({
         @ApiResponse(responseCode = "204", description = "MFA disabled successfully"),
-        @ApiResponse(responseCode = "400", description = "Password verification failed"),
+        @ApiResponse(
+                responseCode = "400",
+                description = "Password or MFA verification failed, or MFA not enabled"),
         @ApiResponse(responseCode = "401", description = "Unauthorized")
     })
     @PostMapping("/disable")
-    @RequireRole({"ADMIN", "SUPER_ADMIN", "USER"})
     public ResponseEntity<Void> disableMfa(@Valid @RequestBody MfaDisableRequest request) {
         UUID currentUserId = CurrentPrincipalUtil.getId();
-        userAuthenticationUseCase.disableMfa(currentUserId, request.getPassword());
+        userAuthenticationUseCase.disableMfa(
+                currentUserId, request.getPassword(), request.getCode());
         return ResponseEntity.noContent().build();
     }
 

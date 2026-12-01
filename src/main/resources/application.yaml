@@ -206,6 +206,34 @@ platform:
         key-strategy: IP
         headers: true
         message: "Too many MFA verification attempts. Please try again after 1 minute."
+      - path-pattern: "/api/v1/auth/mfa/step-up"
+        methods: ["POST"]
+        limit: 10
+        window: 1m
+        key-strategy: IP
+        headers: true
+        message: "Too many MFA step-up attempts. Please try again after 1 minute."
+      - path-pattern: "/api/v1/auth/mfa/enable"
+        methods: ["POST"]
+        limit: 10
+        window: 1m
+        key-strategy: IP
+        headers: true
+        message: "Too many MFA enablement attempts. Please try again after 1 minute."
+      - path-pattern: "/api/v1/auth/mfa/disable"
+        methods: ["POST"]
+        limit: 5
+        window: 1m
+        key-strategy: IP
+        headers: true
+        message: "Too many MFA disablement attempts. Please try again after 1 minute."
+      - path-pattern: "/api/v1/auth/mfa/recovery/generate"
+        methods: ["POST"]
+        limit: 5
+        window: 1m
+        key-strategy: IP
+        headers: true
+        message: "Too many recovery code generation requests. Please try again after 1 minute."
       - path-pattern: "/api/v1/auth/forgot-password"
         methods: ["POST"]
         limit: 5
@@ -227,12 +255,24 @@ platform:
     correlation-header: "X-Correlation-Id"
     trace-response-headers: true
 
-  # 7. Pure Security Port & Declarative Annotations (platform-security-core)
+  # 7. Pure Security Port & Declarative Annotations (platform-security-core & platform-security-mfa)
   security:
     enabled: true
     aop-enabled: true # Enables @RequireRole and @RequirePermission aspect evaluation
     web-resolver-enabled: true # Resolves @CurrentUser AuthenticatedUser in controllers
     exception-handler-enabled: false # Handled via GlobalApiExceptionHandler to return ApiErrorResponse
+    mfa:
+      enabled: true
+      secret: ${MFA_STEP_UP_SECRET:authory-dev-step-up-hmac-secret-override-in-prod-min-256-bits!}
+      issuer: ${MFA_ISSUER:Authory}
+      token-ttl: 5m
+      totp-digits: 6
+      totp-period-seconds: 30
+      totp-window: 1
+      aop-enabled: true
+      web-resolver-enabled: true
+      exception-handler-enabled: true
+      trust-forwarded-user-headers: false
 
   # 8. OpenAPI 3 Contracts & Swagger UI (platform-openapi-core)
   openapi:
@@ -286,5 +326,8 @@ authory-server-impl:
     - /v3/api-docs/**
   jwt:
     secret-key: ${JWT_SECRET_KEY:q8N2f2j+V2xYcD1N8b9J7E3lH1x+YkL4Bf7Zq2VxG+Q=}
-    access-expiration: ${JWT_ACCESS_EXPIRATION:3600000} # 1h (ms)
-    refresh-expiration: ${JWT_REFRESH_EXPIRATION:604800000} # 7 days (ms)
+    access-expiration: ${JWT_ACCESS_EXPIRATION:3000000} # 5 minutes (ms)
+    refresh-expiration: ${JWT_REFRESH_EXPIRATION:3600000} # 1 hour (ms)
+  mfa:
+    encryption-key: ${MFA_ENCRYPTION_KEY:authory-dev-mfa-aes256-encryption-key-override-in-prod!}
+    recovery-pepper: ${MFA_RECOVERY_PEPPER:authory-dev-mfa-recovery-hmac-pepper-override-in-prod!}

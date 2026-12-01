@@ -16,6 +16,7 @@ public class SecurityProperties {
     private List<String> whitelistRoutes;
     private List<String> swaggerRoutes;
     private JwtConfig jwt;
+    private MfaConfig mfa = new MfaConfig();
 
     @Getter
     @Setter
@@ -27,5 +28,12 @@ public class SecurityProperties {
 
         private long accessExpiration = 3600000L;
         private long refreshExpiration = 604800000L;
+    }
+
+    @Getter
+    @Setter
+    public static class MfaConfig {
+        private String encryptionKey;
+        private String recoveryPepper;
     }
 }
