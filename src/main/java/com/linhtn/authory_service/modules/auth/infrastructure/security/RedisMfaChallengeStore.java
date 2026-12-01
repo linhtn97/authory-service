@@ -6,41 +6,33 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Component;
 
+import com.linhtn.cache_core.model.CacheKey;
+import com.linhtn.cache_core.model.CachePolicy;
+import com.linhtn.cache_core.service.CacheService;
 import com.linhtn.security_mfa.model.MfaChallenge;
 import com.linhtn.security_mfa.model.MfaFactor;
 import com.linhtn.security_mfa.port.MfaChallengeStore;
 import com.linhtn.security_mfa.service.InMemoryMfaChallengeStore;
 
-import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
-import tools.jackson.databind.node.ObjectNode;
-
 /**
- * Distributed Redis-backed {@link MfaChallengeStore} so step-up challenge tickets can be created on
- * one pod and validated/consumed on another, with a bounded in-memory fallback.
+ * Distributed {@link MfaChallengeStore} backed by platform {@link CacheService} ({@code
+ * platform-cache-core} / {@code platform-cache-redis}), with a bounded in-memory fallback when no
+ * {@link CacheService} bean is present.
  */
 @Component
 public class RedisMfaChallengeStore implements MfaChallengeStore {
 
-    private static final Logger log = LoggerFactory.getLogger(RedisMfaChallengeStore.class);
-    private static final String KEY_PREFIX = "authory:mfa:challenge:";
+    private static final String CACHE_NAMESPACE = "mfa:challenge";
 
-    private final StringRedisTemplate redisTemplate;
-    private final ObjectMapper objectMapper;
+    private final CacheService cacheService;
     private final InMemoryMfaChallengeStore localFallback = new InMemoryMfaChallengeStore();
 
-    public RedisMfaChallengeStore(
-            @Autowired(required = false) StringRedisTemplate redisTemplate,
-            @Autowired(required = false) ObjectMapper objectMapper) {
-        this.redisTemplate = redisTemplate;
-        this.objectMapper = objectMapper != null ? objectMapper : JsonMapper.builder().build();
+    @Autowired
+    public RedisMfaChallengeStore(@Autowired(required = false) CacheService cacheService) {
+        this.cacheService = cacheService;
     }
 
     @Override
@@ -53,32 +45,20 @@ public class RedisMfaChallengeStore implements MfaChallengeStore {
                 (ttl != null && !ttl.isNegative() && !ttl.isZero()) ? ttl : Duration.ofMinutes(5);
         MfaFactor effectiveFactor = factor != null ? factor : MfaFactor.ANY;
 
-        if (redisTemplate != null) {
-            try {
-                String ticketId = UUID.randomUUID().toString();
-                Instant expiresAt = Instant.now().plus(effectiveTtl);
-                MfaChallenge challenge =
-                        new MfaChallenge(ticketId, userId, action, effectiveFactor, expiresAt);
+        if (cacheService != null) {
+            String ticketId = UUID.randomUUID().toString();
+            Instant expiresAt = Instant.now().plus(effectiveTtl);
+            MfaChallenge challenge =
+                    new MfaChallenge(ticketId, userId, action, effectiveFactor, expiresAt);
 
-                ObjectNode node = objectMapper.createObjectNode();
-                node.put("ticketId", ticketId);
-                node.put("userId", userId);
-                node.put("action", action);
-                node.put("factor", effectiveFactor.name());
-                node.put("expiresAt", expiresAt.toEpochMilli());
-
-                redisTemplate
-                        .opsForValue()
-                        .set(
-                                KEY_PREFIX + ticketId,
-                                objectMapper.writeValueAsString(node),
-                                effectiveTtl);
-                return challenge;
-            } catch (Exception e) {
-                log.warn(
-                        "Failed to store MFA challenge in Redis, falling back to local memory: {}",
-                        e.getMessage());
-            }
+            CachePolicy policy =
+                    CachePolicy.builder()
+                            .ttl(effectiveTtl)
+                            .jitterRatio(0.0)
+                            .cacheNullValues(false)
+                            .build();
+            cacheService.put(CacheKey.of(CACHE_NAMESPACE, ticketId), challenge, policy);
+            return challenge;
         }
 
         return localFallback.createChallenge(userId, action, effectiveFactor, effectiveTtl);
@@ -90,31 +70,14 @@ public class RedisMfaChallengeStore implements MfaChallengeStore {
             return Optional.empty();
         }
 
-        if (redisTemplate != null) {
-            try {
-                String raw = redisTemplate.opsForValue().get(KEY_PREFIX + ticketId);
-                if (raw == null || raw.isBlank()) {
-                    return Optional.empty();
-                }
-                JsonNode node = objectMapper.readTree(raw);
-                Instant expiresAt = Instant.ofEpochMilli(node.path("expiresAt").asLong(0));
-                MfaChallenge challenge =
-                        new MfaChallenge(
-                                node.path("ticketId").asText(ticketId),
-                                node.path("userId").asText(),
-                                node.path("action").asText(),
-                                MfaFactor.valueOf(node.path("factor").asText(MfaFactor.ANY.name())),
-                                expiresAt);
-                if (challenge.isExpired()) {
-                    redisTemplate.delete(KEY_PREFIX + ticketId);
-                    return Optional.empty();
-                }
-                return Optional.of(challenge);
-            } catch (Exception e) {
-                log.warn(
-                        "Failed to load MFA challenge from Redis, checking local fallback: {}",
-                        e.getMessage());
+        if (cacheService != null) {
+            CacheKey cacheKey = CacheKey.of(CACHE_NAMESPACE, ticketId);
+            Optional<MfaChallenge> challengeOpt = cacheService.get(cacheKey, MfaChallenge.class);
+            if (challengeOpt.isPresent() && challengeOpt.get().isExpired()) {
+                cacheService.evict(cacheKey);
+                return Optional.empty();
             }
+            return challengeOpt;
         }
 
         return localFallback.findChallenge(ticketId);
@@ -125,12 +88,8 @@ public class RedisMfaChallengeStore implements MfaChallengeStore {
         if (ticketId == null || ticketId.isBlank()) {
             return;
         }
-        if (redisTemplate != null) {
-            try {
-                redisTemplate.delete(KEY_PREFIX + ticketId);
-            } catch (Exception e) {
-                log.warn("Failed to delete MFA challenge from Redis: {}", e.getMessage());
-            }
+        if (cacheService != null) {
+            cacheService.evict(CacheKey.of(CACHE_NAMESPACE, ticketId));
         }
         localFallback.consumeChallenge(ticketId);
     }

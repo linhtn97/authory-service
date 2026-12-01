@@ -344,8 +344,8 @@ public class UserAuthenticationService implements UserAuthenticationUseCase {
         }
 
         if (!userMfaUseCase.verifyTotp(userId, code)) {
-            int attempts = mfaAttemptLimiter.recordFailure(jti, remainingTtl);
-            if (attempts >= MAX_MFA_VERIFY_ATTEMPTS) {
+            if (mfaAttemptLimiter.isFailureLimitExceeded(
+                    jti, MAX_MFA_VERIFY_ATTEMPTS, remainingTtl)) {
                 tokenBlacklistUseCase.blacklistToken(jti, remainingTtl);
                 mfaAttemptLimiter.reset(jti);
                 throw new UserCredentialInvalidException(

@@ -2,30 +2,31 @@ package com.linhtn.authory_service.modules.auth.infrastructure.security;
 
 import java.time.Duration;
 
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Component;
 
+import com.linhtn.ratelimit_core.service.InMemoryRateLimiter;
+import com.linhtn.ratelimit_core.service.RateLimiter;
 import com.linhtn.security_mfa.port.MfaReplayStore;
-import com.linhtn.security_mfa.service.InMemoryMfaReplayStore;
 
 /**
- * Distributed Redis-backed {@link MfaReplayStore} using atomic {@code SET NX EX} with a bounded
- * local memory fallback when Redis is unavailable.
+ * Distributed {@link MfaReplayStore} powered by platform {@link RateLimiter} ({@code
+ * platform-ratelimit-core} / {@code platform-ratelimit-redis}).
+ *
+ * <p>Uses a sliding-window quota of {@code limit = 1} over the replay TTL, which executes
+ * atomically via Redis Lua script in {@code RedisSlidingWindowRateLimiter} (or {@link
+ * InMemoryRateLimiter} in local/unit test environments).
  */
 @Component
 public class RedisMfaReplayStore implements MfaReplayStore {
 
-    private static final Logger log = LoggerFactory.getLogger(RedisMfaReplayStore.class);
-    private static final String KEY_PREFIX = "authory:mfa:replay:";
+    private static final String KEY_PREFIX = "mfa:replay:";
 
-    private final StringRedisTemplate redisTemplate;
-    private final InMemoryMfaReplayStore localFallback = new InMemoryMfaReplayStore();
+    private final RateLimiter rateLimiter;
 
-    public RedisMfaReplayStore(@Autowired(required = false) StringRedisTemplate redisTemplate) {
-        this.redisTemplate = redisTemplate;
+    @Autowired
+    public RedisMfaReplayStore(@Autowired(required = false) RateLimiter rateLimiter) {
+        this.rateLimiter = rateLimiter != null ? rateLimiter : new InMemoryRateLimiter();
     }
 
     @Override
@@ -35,21 +36,6 @@ public class RedisMfaReplayStore implements MfaReplayStore {
         }
         Duration effectiveTtl =
                 (ttl != null && !ttl.isNegative() && !ttl.isZero()) ? ttl : Duration.ofMinutes(5);
-
-        if (redisTemplate != null) {
-            try {
-                Boolean claimed =
-                        redisTemplate
-                                .opsForValue()
-                                .setIfAbsent(KEY_PREFIX + key, "1", effectiveTtl);
-                return Boolean.TRUE.equals(claimed);
-            } catch (Exception e) {
-                log.warn(
-                        "Failed to record MFA replay key in Redis, falling back to local memory: {}",
-                        e.getMessage());
-            }
-        }
-
-        return localFallback.markIfUnused(key, effectiveTtl);
+        return rateLimiter.tryAcquire(KEY_PREFIX + key, 1L, effectiveTtl).allowed();
     }
 }

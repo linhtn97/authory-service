@@ -1,89 +1,48 @@
 package com.linhtn.authory_service.modules.auth.infrastructure.security;
 
 import java.time.Duration;
-import java.time.Instant;
-import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.atomic.AtomicInteger;
 
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Component;
 
+import com.linhtn.ratelimit_core.service.InMemoryRateLimiter;
+import com.linhtn.ratelimit_core.service.RateLimiter;
+
 /**
- * Tracks failed MFA login verification attempts per {@code mfaToken} JTI across cluster pods (with
- * local fallback) to prevent distributed brute-force attacks.
+ * Tracks failed MFA login verification attempts per {@code mfaToken} JTI using platform {@link
+ * RateLimiter} ({@code platform-ratelimit-core} / {@code platform-ratelimit-redis}) to prevent
+ * distributed brute-force attacks across cluster pods.
  */
 @Component
 public class MfaVerificationAttemptLimiter {
 
-    private static final Logger log = LoggerFactory.getLogger(MfaVerificationAttemptLimiter.class);
-    private static final String KEY_PREFIX = "authory:mfa:attempts:";
-    private static final int MAX_LOCAL_ENTRIES = 10_000;
+    private static final String KEY_PREFIX = "mfa:attempts:";
 
-    private final StringRedisTemplate redisTemplate;
-    private final Map<String, LocalCounter> localCounters = new ConcurrentHashMap<>();
+    private final RateLimiter rateLimiter;
 
-    public MfaVerificationAttemptLimiter(
-            @Autowired(required = false) StringRedisTemplate redisTemplate) {
-        this.redisTemplate = redisTemplate;
+    @Autowired
+    public MfaVerificationAttemptLimiter(@Autowired(required = false) RateLimiter rateLimiter) {
+        this.rateLimiter = rateLimiter != null ? rateLimiter : new InMemoryRateLimiter();
     }
 
-    public int recordFailure(String key, Duration ttl) {
-        if (key == null || key.isBlank()) {
-            return 1;
+    /**
+     * Records a failed MFA verification attempt and returns {@code true} once the caller has
+     * reached or exceeded {@code maxAttempts} within {@code ttl}.
+     */
+    public boolean isFailureLimitExceeded(String key, int maxAttempts, Duration ttl) {
+        if (key == null || key.isBlank() || maxAttempts <= 1) {
+            return true;
         }
         Duration effectiveTtl =
                 (ttl != null && !ttl.isNegative() && !ttl.isZero()) ? ttl : Duration.ofMinutes(5);
-
-        if (redisTemplate != null) {
-            try {
-                String redisKey = KEY_PREFIX + key;
-                Long count = redisTemplate.opsForValue().increment(redisKey);
-                if (count != null && count == 1L) {
-                    redisTemplate.expire(redisKey, effectiveTtl);
-                }
-                return count != null ? count.intValue() : 1;
-            } catch (Exception e) {
-                log.warn(
-                        "Failed to increment MFA attempt counter in Redis, falling back to local memory: {}",
-                        e.getMessage());
-            }
-        }
-
-        Instant now = Instant.now();
-        if (localCounters.size() >= MAX_LOCAL_ENTRIES) {
-            localCounters.entrySet().removeIf(entry -> now.isAfter(entry.getValue().expiresAt()));
-        }
-        LocalCounter counter =
-                localCounters.compute(
-                        key,
-                        (k, existing) -> {
-                            if (existing == null || now.isAfter(existing.expiresAt())) {
-                                return new LocalCounter(
-                                        new AtomicInteger(1), now.plus(effectiveTtl));
-                            }
-                            existing.count().incrementAndGet();
-                            return existing;
-                        });
-        return counter.count().get();
+        // Allow (maxAttempts - 1) prior failures; on the maxAttempts-th failure, tryAcquire rejects
+        return !rateLimiter.tryAcquire(KEY_PREFIX + key, maxAttempts - 1L, effectiveTtl).allowed();
     }
 
     public void reset(String key) {
         if (key == null || key.isBlank()) {
             return;
         }
-        if (redisTemplate != null) {
-            try {
-                redisTemplate.delete(KEY_PREFIX + key);
-            } catch (Exception e) {
-                log.warn("Failed to reset MFA attempt counter in Redis: {}", e.getMessage());
-            }
-        }
-        localCounters.remove(key);
+        rateLimiter.reset(KEY_PREFIX + key);
     }
-
-    private record LocalCounter(AtomicInteger count, Instant expiresAt) {}
 }
